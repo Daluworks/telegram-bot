@@ -43,6 +43,7 @@
     "doctor": "tsx src/doctor-cli.ts",
     "support-bundle": "tsx src/support-bundle.ts",
     "rpc-compare": "tsx src/rpc-compare-cli.ts",
+    "docs:check-scripts": "node scripts/check-npm-scripts-docs.mjs",
     "scan-diff": "tsx src/scan-diff-cli.ts"
   },
   "c8": {
