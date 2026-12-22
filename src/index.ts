@@ -303,6 +303,7 @@ async function main(): Promise<void> {
     status: () => poller.status(),
     recentEvents: () => poller.recentEvents(),
     recentClaimEvents: () => poller.recentClaimEvents(),
+    recentSquadEvents: () => poller.recentSquadEvents(),
     audit,
     metrics,
     pause: () => poller.pause(),
