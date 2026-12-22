@@ -74,7 +74,12 @@ import type { SendExtra } from "./bot.js";
 import { createCategoryCounter } from "./commands/categories.js";
 import { isForumTopicClosed } from "./notifications/notifier.js";
 import { appendAuditFile, auditEntry, createAuditLog, type AuditLog } from "./audit.js";
-import { DEFAULT_SHUTDOWN_TIMEOUT_MS, type BotConfig } from "./config.js";
+import {
+  DEFAULT_CONSECUTIVE_FAILURE_EXIT_THRESHOLD,
+  DEFAULT_SHUTDOWN_TIMEOUT_MS,
+  type BotConfig,
+} from "./config.js";
+import { EXIT_RPC_PERSISTENT } from "./exitCodes.js";
 import { EventDedupWindow } from "./dedup.js";
 import {
   createDeadLetterQueue,
@@ -797,6 +802,8 @@ export interface PollerDeps {
    * Plain-text message sent to the operator's private chat.
    */
   notifyOperator?: ((text: string) => Promise<void>) | undefined;
+  /** Called after cycle cursor persistence completes at the failure threshold. */
+  onPersistentRpcFailure?: ((consecutiveFailures: number) => void | Promise<void>) | undefined;
   /**
    * Operator audit trail. A fresh one is created when omitted, so the poller
    * keeps working in callers that do not care about auditing (tests, tooling).
@@ -2217,6 +2224,8 @@ export function createPoller(deps: PollerDeps) {
   const targetInitialBackoff = deps.targetBackoffOptions?.initialBackoffMs ?? config.pollIntervalMs;
   const targetMaxBackoff = deps.targetBackoffOptions?.maxBackoffMs ?? DEFAULT_TARGET_MAX_BACKOFF_MS;
   const targetBackoffFactor = deps.targetBackoffOptions?.backoffFactor ?? DEFAULT_TARGET_BACKOFF_FACTOR;
+  const consecutiveFailureExitThreshold =
+    config.consecutiveFailureExitThreshold ?? DEFAULT_CONSECUTIVE_FAILURE_EXIT_THRESHOLD;
   const circuitThreshold = deps.circuitBreakerOptions?.failureThreshold ?? DEFAULT_CIRCUIT_FAILURE_THRESHOLD;
   const circuitCooldown = deps.circuitBreakerOptions?.cooldownMs ?? DEFAULT_CIRCUIT_COOLDOWN_MS;
   const rpcEndpoint = normalizeRpcEndpoint(config.rpcUrl);
@@ -4264,6 +4273,27 @@ export function createPoller(deps: PollerDeps) {
       await flushAudit();
       logSampledError("cycle", `[poller] cycle threw: ${errorMessage(err)}`);
       inFlight = false;
+    }
+    // Only a host that handles the exit (index.ts) opts into stopping; embedded
+    // pollers without a handler keep cycling as before.
+    if (
+      deps.onPersistentRpcFailure !== undefined &&
+      status.consecutiveFailures >= consecutiveFailureExitThreshold
+    ) {
+      stopped = true;
+      Logger.error(
+        "poller",
+        `[poller] ${status.consecutiveFailures} consecutive poll cycles failed; ` +
+          `requesting restart with exit code ${EXIT_RPC_PERSISTENT} ` +
+          `(threshold ${consecutiveFailureExitThreshold})`,
+        {
+          action: "rpc_persistent_failure",
+          consecutiveFailures: status.consecutiveFailures,
+          threshold: consecutiveFailureExitThreshold,
+        },
+      );
+      await deps.onPersistentRpcFailure?.(status.consecutiveFailures);
+      return;
     }
     if (stopped || paused) return;
     if (resumePending) {
